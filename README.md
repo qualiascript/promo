@@ -56,9 +56,9 @@ echo '><#+--#++' | ./.lake/build/bin/promo-lean --input 7
 
 The [fixtures/](fixtures/) directory contains three pure six-symbol unary `xPromo` programs. Each leaves a clean tape (only the output cell nonzero, if any) with the head returned to cell `0`:
 
-- **[fixtures/factorial.promo](fixtures/factorial.promo)** (90 symbols) — computes *n*! for *n* ≥ 0 (`0! = 1`).
-- **[fixtures/collatz.promo](fixtures/collatz.promo)** (127 symbols) — computes the Collatz stopping time to reach 1 (`0, 1 ↦ 0`; `27 ↦ 111`).
-- **[fixtures/prime.promo](fixtures/prime.promo)** (333 symbols) — returns `1` if *n* is prime and `0` otherwise (*n* ≥ 0).
+- **[fixtures/factorial.promo](fixtures/factorial.promo)** (79 symbols) — computes *n*! for *n* ≥ 0 (`0! = 1`).
+- **[fixtures/collatz.promo](fixtures/collatz.promo)** (91 symbols) — computes the Collatz stopping time to reach 1 (`0, 1 ↦ 0`; `27 ↦ 111`).
+- **[fixtures/prime.promo](fixtures/prime.promo)** (150 symbols) — returns `1` if *n* is prime and `0` otherwise (*n* ≥ 0).
 
 ```sh
 python3 promo.py fixtures/factorial.promo --input 6      # 720

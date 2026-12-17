@@ -81,7 +81,7 @@ class PromoTests(unittest.TestCase):
     def test_fixture_factorial(self):
         source = (FIXTURES_DIR / "factorial.promo").read_text(encoding="utf-8").strip()
         prog = decode(source)
-        self.assertEqual(len(source), 90)
+        self.assertEqual(len(source), 79)
         self.assertTrue(prog.x_mode)
         for n in range(11):
             result = evaluate(prog, n, 100000)
@@ -92,7 +92,7 @@ class PromoTests(unittest.TestCase):
     def test_fixture_collatz(self):
         source = (FIXTURES_DIR / "collatz.promo").read_text(encoding="utf-8").strip()
         prog = decode(source)
-        self.assertEqual(len(source), 127)
+        self.assertEqual(len(source), 91)
         self.assertTrue(prog.x_mode)
         cases = [(0, 0), (1, 0), (2, 1), (3, 7), (4, 2), (5, 5), (6, 8), (7, 16), (15, 17), (27, 111)]
         for n, expected in cases:
@@ -103,7 +103,7 @@ class PromoTests(unittest.TestCase):
     def test_fixture_prime(self):
         source = (FIXTURES_DIR / "prime.promo").read_text(encoding="utf-8").strip()
         prog = decode(source)
-        self.assertEqual(len(source), 333)
+        self.assertEqual(len(source), 150)
         self.assertTrue(prog.x_mode)
         primes = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31}
         for n in range(35):
