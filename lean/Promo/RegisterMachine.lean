@@ -3,15 +3,17 @@ import Promo.Shortcuts
 namespace Promo.RM
 
 /-!
-# Shepherdson-Sturgis Register Machines and Promo v1 Translation
+# Shepherdson-Sturgis Register Machines and Promo v2 Translation
 
 This module formalizes the register-machine translation from `UNIVERSALITY.md`
 and `register_translation.py`:
 
 1. Register-machine syntax (`RMInstr`, `RMProg`) and small-step semantics
    (`rmStep`, `RMStepN`, `RMSteps`, `RMHaltsWith`, `RMDiverges`).
-2. Exact 6-symbol Promo v1 compiler `translate : RMProg → String` with full
-   decoder correctness (`decode_translate`) and exact simulation
+2. Exact 6-symbol Promo v2 compiler `translate : RMProg → String` (mirroring
+   `JNZ` helpers into negative procedure slots via `-+` so signed register tests
+   work uniformly for both positive and negative values) with full decoder
+   correctness (`decode_translate`) and exact simulation
    (`translate_halts_iff`, `translate_diverges_iff`).
 3. Canonical `Int ↔ Nat` bijection (`encodeInt`, `decodeInt`) and the signed
    input/output adapters (`wrapSigned`, `translateSigned`) proving native
@@ -238,7 +240,7 @@ theorem rm_halts_or_diverges {P : RMProg} (hwf : P.wf) (inp : Int) :
           exact hh ⟨k, regs, hc⟩
       · exact ⟨c', hc.trans (.single hstep)⟩
 
-/-! ## 2. Exact Six-Symbol Promo v1 Translation -/
+/-! ## 2. Exact Six-Symbol Promo v2 Translation -/
 
 /-- Procedure number assigned to label `pc`: `none ↦ 0`, `some i ↦ 2 + i`. -/
 def procNum : Option Nat → Nat
@@ -279,7 +281,7 @@ def emitMain (entry : Option Nat) : List Symbol :=
   [.right, .left, .left, .plus, .left] ++ emitUnary (procNum entry : Int) ++ [.hash, .right, .right]
 
 def instrsMain (entry : Option Nat) : Body :=
-  [.move 1, .move (-1), .move (-1), .add 1, .move (-1)] ++
+  [.input, .move (-1), .add 1, .move (-1)] ++
     instrsUnary (procNum entry : Int) ++ [.staticCall 1, .move 1, .move 1]
 
 /-- Procedure 1 (dispatcher): `@#`. -/
@@ -330,7 +332,12 @@ def joinBodies : List (List Symbol) → List Symbol
   | [b] => b
   | b :: rest => b ++ .plus :: .minus :: joinBodies rest
 
-/-- All symbol bodies of `translate P` in procedure-number order:
+/-- Join a list of negative-slot symbol bodies, each preceded by `-+`. -/
+def joinNegBodies : List (List Symbol) → List Symbol
+  | [] => []
+  | b :: rest => .minus :: .plus :: b ++ joinNegBodies rest
+
+/-- All nonnegative symbol bodies of `translate P` in procedure-number order:
     `[main, dispatcher] ++ instrBodies ++ helperBodies`. -/
 def translateBodies (P : RMProg) : List (List Symbol) :=
   let m := P.instrs.length
@@ -338,55 +345,77 @@ def translateBodies (P : RMProg) : List (List Symbol) :=
   let helperBodies := P.instrs.map emitHelperBody
   [emitMain P.entry, emitDispatcher] ++ instrBodies ++ helperBodies
 
+/-- All negative symbol bodies of `translate P`: `1 + m` empty slots (`-1 .. -(1+m)`)
+    followed by mirrored `helperBodies` at `-(2+m) .. -(2+2m-1)`. -/
+def translateNegBodies (P : RMProg) : List (List Symbol) :=
+  List.replicate (1 + P.instrs.length) [] ++ P.instrs.map emitHelperBody
+
 /-- All decoded instruction bodies of `translate P`. -/
-def translateProcs (P : RMProg) : List Body :=
+def translateProcs (P : RMProg) : Procs :=
   let m := P.instrs.length
   let instrProcs := P.instrs.mapIdx (fun i ins => instrsInstrBody m i ins)
   let helperProcs := P.instrs.map instrsHelperBody
-  [instrsMain P.entry, instrsDispatcher] ++ instrProcs ++ helperProcs
+  { nonneg := [instrsMain P.entry, instrsDispatcher] ++ instrProcs ++ helperProcs
+    neg := List.replicate (1 + m) [] ++ helperProcs }
 
-/-- Compile a register-machine program into a six-symbol xPromo word. -/
+/-- Compile a register-machine program into a six-symbol Promo v2 word. -/
 def translate (P : RMProg) : String :=
-  renderSymbols (joinBodies (translateBodies P))
+  renderSymbols (joinBodies (translateBodies P) ++ joinNegBodies (translateNegBodies P))
 
 /-! ## 3. Decoder Correctness for `translate P` -/
 
-/-- A symbol list is separator-free (`SepFree`) if it contains no adjacent `+-`
-    and does not end with `+` (so joining with `+-` never creates unintended splits). -/
+/-- A symbol list is separator-free (`SepFree`) if it contains no adjacent `+-` or `-+`
+    and does not end with `+` or `-` (so joining with `+-` or `-+` never creates unintended splits). -/
 def SepFree : List Symbol → Prop
   | [] => True
   | [.plus] => False
+  | [.minus] => False
   | .plus :: .minus :: _ => False
+  | .minus :: .plus :: _ => False
   | _ :: rest => SepFree rest
 
-private theorem splitBodies_cons_nonplus (s : Symbol) (hs : s ≠ .plus) (rest : List Symbol)
-    (hd : List Symbol) (bs : List (List Symbol)) (h : splitBodies rest = hd :: bs) :
-    splitBodies (s :: rest) = (s :: hd) :: bs := by
+private theorem splitParts_cons_other (s : Symbol) (hp : s ≠ .plus) (hm : s ≠ .minus)
+    (rest : List Symbol) (hd : List Symbol) (tl : List (Bool × List Symbol))
+    (h : splitParts rest = (hd, tl)) :
+    splitParts (s :: rest) = (s :: hd, tl) := by
   cases s with
-  | plus => exact absurd rfl hs
-  | minus | left | right | hash | atSign =>
-    simp [splitBodies, h]
+  | plus => exact absurd rfl hp
+  | minus => exact absurd rfl hm
+  | left | right | hash | atSign =>
+    simp [splitParts, h]
 
-private theorem splitBodies_cons_plus (rest : List Symbol) (hnd : ∀ r, rest ≠ .minus :: r)
-    (hd : List Symbol) (bs : List (List Symbol)) (h : splitBodies rest = hd :: bs) :
-    splitBodies (.plus :: rest) = (.plus :: hd) :: bs := by
+private theorem splitParts_cons_plus (rest : List Symbol) (hnd : ∀ r, rest ≠ .minus :: r)
+    (hd : List Symbol) (tl : List (Bool × List Symbol)) (h : splitParts rest = (hd, tl)) :
+    splitParts (.plus :: rest) = (.plus :: hd, tl) := by
   cases rest with
-  | nil =>
-    simp [splitBodies] at h ⊢
-    exact h
+  | nil => simp [splitParts] at h ⊢; exact h
   | cons s r =>
     cases s with
     | minus => exact absurd rfl (hnd r)
-    | plus | left | right | hash | atSign =>
-      change (match splitBodies (_ :: r) with
-        | [] => [[Symbol.plus]]
-        | b :: bs => (Symbol.plus :: b) :: bs) = _
-      rw [h]
+    | plus => simp [splitParts, h]
+    | left | right | hash | atSign =>
+      simp only [splitParts] at h ⊢
+      injection h with h1 h2
+      simp [h1, h2]
 
-private theorem splitBodies_sepFree_append (b tail : List Symbol)
+private theorem splitParts_cons_minus (rest : List Symbol) (hnd : ∀ r, rest ≠ .plus :: r)
+    (hd : List Symbol) (tl : List (Bool × List Symbol)) (h : splitParts rest = (hd, tl)) :
+    splitParts (.minus :: rest) = (.minus :: hd, tl) := by
+  cases rest with
+  | nil => simp [splitParts] at h ⊢; exact h
+  | cons s r =>
+    cases s with
+    | plus => exact absurd rfl (hnd r)
+    | minus => simp [splitParts, h]
+    | left | right | hash | atSign =>
+      simp only [splitParts] at h ⊢
+      injection h with h1 h2
+      simp [h1, h2]
+
+private theorem splitParts_sepFree_append (b tail : List Symbol)
     (hsf : SepFree b)
-    (hd : List Symbol) (bs : List (List Symbol)) (htail : splitBodies tail = hd :: bs) :
-    splitBodies (b ++ tail) = (b ++ hd) :: bs := by
+    (hd : List Symbol) (tl : List (Bool × List Symbol)) (htail : splitParts tail = (hd, tl)) :
+    splitParts (b ++ tail) = (b ++ hd, tl) := by
   induction b with
   | nil => simpa using htail
   | cons s rest ih =>
@@ -400,39 +429,86 @@ private theorem splitBodies_sepFree_append (b tail : List Symbol)
         | plus | left | right | hash | atSign =>
           have ih' := ih hsf
           simp only [List.cons_append]
-          apply splitBodies_cons_plus
-          · intro r hr; cases hr
-          · exact ih'
-    | minus | left | right | hash | atSign =>
+          exact splitParts_cons_plus _ (fun r hr => by cases hr) _ _ ih'
+    | minus =>
+      cases rest with
+      | nil => cases hsf
+      | cons s2 rest2 =>
+        cases s2 with
+        | plus => cases hsf
+        | minus | left | right | hash | atSign =>
+          have ih' := ih hsf
+          simp only [List.cons_append]
+          exact splitParts_cons_minus _ (fun r hr => by cases hr) _ _ ih'
+    | left | right | hash | atSign =>
       simp only [List.cons_append]
-      exact splitBodies_cons_nonplus _ (by decide) _ _ _ (ih hsf)
+      exact splitParts_cons_other _ (by decide) (by decide) _ _ _ (ih hsf)
 
-private theorem splitBodies_sepFree_alone (b : List Symbol) (hsf : SepFree b) :
-    splitBodies b = [b] := by
-  have h := splitBodies_sepFree_append b [] hsf [] [] rfl
-  simpa using h
+private theorem splitParts_joinNegBodies (bs : List (List Symbol))
+    (hsf : ∀ b ∈ bs, SepFree b) :
+    splitParts (joinNegBodies bs) = ([], bs.map (fun b => (false, b))) := by
+  induction bs with
+  | nil => rfl
+  | cons b rest ih =>
+    have hrest := ih (fun x hx => hsf x (List.mem_cons_of_mem b hx))
+    simp only [joinNegBodies, List.map_cons]
+    have happ := splitParts_sepFree_append b (joinNegBodies rest)
+      (hsf b (List.mem_cons_self ..)) [] (rest.map (fun b => (false, b))) hrest
+    simp only [List.append_nil] at happ
+    simp [splitParts, happ]
 
-theorem splitBodies_joinBodies (bs : List (List Symbol))
-    (hnonempty : bs ≠ []) (hsf : ∀ b ∈ bs, SepFree b) :
-    splitBodies (joinBodies bs) = bs := by
+private theorem splitParts_joinBodies_append (bs : List (List Symbol)) (tail : List Symbol)
+    (hnonempty : bs ≠ []) (hsf : ∀ b ∈ bs, SepFree b)
+    (tl : List (Bool × List Symbol)) (htail : splitParts tail = ([], tl)) :
+    splitParts (joinBodies bs ++ tail) =
+      (bs.head hnonempty, (bs.tail.map (fun b => (true, b))) ++ tl) := by
   induction bs with
   | nil => exact absurd rfl hnonempty
   | cons b rest ih =>
     cases rest with
     | nil =>
-      exact splitBodies_sepFree_alone b (hsf b (List.mem_cons_self ..))
+      simp only [joinBodies, List.head_cons, List.tail_cons, List.map_nil, List.nil_append]
+      have h := splitParts_sepFree_append b tail (hsf b (List.mem_cons_self ..)) [] tl htail
+      simpa using h
     | cons b2 rest2 =>
       have hrest := ih (List.cons_ne_nil b2 rest2) (fun x hx => hsf x (List.mem_cons_of_mem b hx))
-      simp only [joinBodies]
-      have hsep : splitBodies (.plus :: .minus :: joinBodies (b2 :: rest2)) =
-          [] :: (b2 :: rest2) := by
-        change [] :: splitBodies (joinBodies (b2 :: rest2)) = _
-        rw [hrest]
-      have h := splitBodies_sepFree_append b (.plus :: .minus :: joinBodies (b2 :: rest2))
-        (hsf b (List.mem_cons_self ..)) [] (b2 :: rest2) hsep
+      simp only [joinBodies, List.append_assoc, List.cons_append, List.head_cons, List.tail_cons,
+        List.map_cons] at hrest ⊢
+      have hsep : splitParts (.plus :: .minus :: (joinBodies (b2 :: rest2) ++ tail)) =
+          ([], (true, b2) :: (rest2.map (fun b => (true, b)) ++ tl)) := by
+        simp [splitParts, hrest]
+      have h := splitParts_sepFree_append b (.plus :: .minus :: (joinBodies (b2 :: rest2) ++ tail))
+        (hsf b (List.mem_cons_self ..)) [] ((true, b2) :: (rest2.map (fun b => (true, b)) ++ tl)) hsep
       simpa using h
 
-private theorem sepFree_append_of_nonplus (a b : List Symbol)
+theorem splitBodies_joinBoth (pos neg : List (List Symbol))
+    (hnonempty : pos ≠ [])
+    (hsfPos : ∀ b ∈ pos, SepFree b)
+    (hsfNeg : ∀ b ∈ neg, SepFree b) :
+    splitBodies (joinBodies pos ++ joinNegBodies neg) = (pos, neg) := by
+  unfold splitBodies
+  have hneg := splitParts_joinNegBodies neg hsfNeg
+  have hpos := splitParts_joinBodies_append pos (joinNegBodies neg) hnonempty hsfPos _ hneg
+  rw [hpos]
+  have hf1 : ∀ xs : List (List Symbol),
+      (xs.map (fun b => (true, b))).filterMap (fun (isPos, b) => if isPos then some b else none) = xs := by
+    intro xs; induction xs with | nil => rfl | cons x xs ih => simp only [List.map_cons, List.filterMap_cons, ↓reduceIte, ih]
+  have hf2 : ∀ xs : List (List Symbol),
+      (xs.map (fun b => (false, b))).filterMap (fun (isPos, b) => if isPos then some b else none) = [] := by
+    intro xs; induction xs with | nil => rfl | cons x xs ih => simp only [List.map_cons, List.filterMap_cons, Bool.false_eq_true, ↓reduceIte, ih]
+  have hf3 : ∀ xs : List (List Symbol),
+      (xs.map (fun b => (true, b))).filterMap (fun (isPos, b) => if !isPos then some b else none) = [] := by
+    intro xs; induction xs with | nil => rfl | cons x xs ih => simp only [List.map_cons, List.filterMap_cons, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ih]
+  have hf4 : ∀ xs : List (List Symbol),
+      (xs.map (fun b => (false, b))).filterMap (fun (isPos, b) => if !isPos then some b else none) = xs := by
+    intro xs; induction xs with | nil => rfl | cons x xs ih => simp only [List.map_cons, List.filterMap_cons, Bool.not_false, ↓reduceIte, ih]
+  cases pos with
+  | nil => exact absurd rfl hnonempty
+  | cons p ps =>
+    simp only [List.head_cons, List.tail_cons, List.filterMap_append, hf1, hf2, hf3, hf4,
+      List.append_nil, List.nil_append]
+
+private theorem sepFree_append (a b : List Symbol)
     (ha : SepFree a) (hb : SepFree b) : SepFree (a ++ b) := by
   induction a with
   | nil => exact hb
@@ -444,19 +520,26 @@ private theorem sepFree_append_of_nonplus (a b : List Symbol)
       | cons s2 rest2 =>
         cases s2 with
         | minus => cases ha
-        | plus | left | right | hash | atSign =>
-          exact ih ha
-    | minus | left | right | hash | atSign =>
+        | plus | left | right | hash | atSign => exact ih ha
+    | minus =>
+      cases rest with
+      | nil => cases ha
+      | cons s2 rest2 =>
+        cases s2 with
+        | plus => cases ha
+        | minus | left | right | hash | atSign => exact ih ha
+    | left | right | hash | atSign =>
       exact ih ha
 
-private theorem sepFree_replicate_nonplus (s : Symbol) (hs : s ≠ .plus) (k : Nat) :
+private theorem sepFree_replicate_other (s : Symbol) (hp : s ≠ .plus) (hm : s ≠ .minus) (k : Nat) :
     SepFree (List.replicate k s) := by
   induction k with
   | zero => trivial
   | succ j ih =>
     cases s with
-    | plus => exact absurd rfl hs
-    | minus | left | right | hash | atSign =>
+    | plus => exact absurd rfl hp
+    | minus => exact absurd rfl hm
+    | left | right | hash | atSign =>
       simpa [List.replicate_succ, SepFree] using ih
 
 private theorem sepFree_replicate_plus_cons (k : Nat) (s : Symbol) (hs1 : s ≠ .minus)
@@ -474,13 +557,28 @@ private theorem sepFree_replicate_plus_cons (k : Nat) (s : Symbol) (hs1 : s ≠ 
     | succ m =>
       simpa [List.replicate_succ, List.cons_append, SepFree] using ih
 
-private theorem sepFree_unary_cons (d : Int) (s : Symbol) (hs1 : s ≠ .minus)
+private theorem sepFree_replicate_minus_cons (k : Nat) (s : Symbol) (hs1 : s ≠ .plus)
+    (rest : List Symbol) (hrest : SepFree (s :: rest)) :
+    SepFree (List.replicate k .minus ++ s :: rest) := by
+  induction k with
+  | zero => exact hrest
+  | succ j ih =>
+    cases j with
+    | zero =>
+      cases s with
+      | plus => exact absurd rfl hs1
+      | minus | left | right | hash | atSign =>
+        simpa [SepFree] using hrest
+    | succ m =>
+      simpa [List.replicate_succ, List.cons_append, SepFree] using ih
+
+private theorem sepFree_unary_cons (d : Int) (s : Symbol) (hs1 : s ≠ .minus) (hs2 : s ≠ .plus)
     (rest : List Symbol) (hrest : SepFree (s :: rest)) :
     SepFree (emitUnary d ++ s :: rest) := by
   unfold emitUnary
   split
   · exact sepFree_replicate_plus_cons d.toNat s hs1 rest hrest
-  · exact sepFree_append_of_nonplus _ _ (sepFree_replicate_nonplus .minus (by decide) _) hrest
+  · exact sepFree_replicate_minus_cons (-d).toNat s hs2 rest hrest
 
 private theorem sepFree_emitBinGo (fuel k : Nat) (acc : List Symbol)
     (hacc : SepFree acc) : SepFree (emitBinGo fuel k acc) := by
@@ -499,12 +597,12 @@ private theorem sepFree_emitBin (k : Nat) : SepFree (emitBin k) :=
 private theorem sepFree_emitSet (i : Nat) (dest : Option Nat) :
     SepFree (emitSet i dest) := by
   unfold emitSet
-  exact sepFree_unary_cons _ .right (by decide) [] trivial
+  exact sepFree_unary_cons _ .right (by decide) (by decide) [] trivial
 
 private theorem sepFree_emitMain (entry : Option Nat) : SepFree (emitMain entry) := by
   unfold emitMain
   simp only [List.cons_append, List.nil_append, SepFree]
-  exact sepFree_unary_cons _ .hash (by decide) [.right, .right] trivial
+  exact sepFree_unary_cons _ .hash (by decide) (by decide) [.right, .right] trivial
 
 private theorem sepFree_emitDispatcher : SepFree emitDispatcher := trivial
 
@@ -518,44 +616,49 @@ private theorem sepFree_emitInstrBody (m i : Nat) (ins : RMInstr) (hwf : ins.wf 
     | succ r' =>
       dsimp only [emitInstrBody]
       rw [List.append_assoc]
-      apply sepFree_append_of_nonplus
-      · exact sepFree_replicate_nonplus .right (by decide) _
-      · apply sepFree_append_of_nonplus
+      apply sepFree_append
+      · exact sepFree_replicate_other .right (by decide) (by decide) _
+      · apply sepFree_append
         · change SepFree (.plus :: .left :: List.replicate r' .left)
           simp only [SepFree]
-          exact sepFree_replicate_nonplus .left (by decide) r'
+          exact sepFree_replicate_other .left (by decide) (by decide) r'
         · exact sepFree_emitSet i dest
   | dec r dest =>
-    dsimp only [emitInstrBody]
-    rw [List.append_assoc]
-    apply sepFree_append_of_nonplus
-    · exact sepFree_replicate_nonplus .right (by decide) _
-    · apply sepFree_append_of_nonplus
-      · change SepFree (.minus :: List.replicate r .left)
-        exact sepFree_replicate_nonplus .left (by decide) r
-      · exact sepFree_emitSet i dest
+    have hr : 1 ≤ r := hwf.1
+    cases r with
+    | zero => omega
+    | succ r' =>
+      dsimp only [emitInstrBody]
+      rw [List.append_assoc]
+      apply sepFree_append
+      · exact sepFree_replicate_other .right (by decide) (by decide) _
+      · apply sepFree_append
+        · change SepFree (.minus :: .left :: List.replicate r' .left)
+          simp only [SepFree]
+          exact sepFree_replicate_other .left (by decide) (by decide) r'
+        · exact sepFree_emitSet i dest
   | jump dest =>
     exact sepFree_emitSet i dest
   | jnz r _ no =>
     dsimp only [emitInstrBody]
-    apply sepFree_append_of_nonplus
-    · apply sepFree_append_of_nonplus
-      · apply sepFree_append_of_nonplus
+    apply sepFree_append
+    · apply sepFree_append
+      · apply sepFree_append
         · exact sepFree_emitSet i no
-        · exact sepFree_replicate_nonplus .right (by decide) r
+        · exact sepFree_replicate_other .right (by decide) (by decide) r
       · exact sepFree_emitBin (2 + m + i)
-    · exact sepFree_replicate_nonplus .left (by decide) r
+    · exact sepFree_replicate_other .left (by decide) (by decide) r
 
 private theorem sepFree_emitHelperBody (ins : RMInstr) : SepFree (emitHelperBody ins) := by
   cases ins with
   | jnz r yes no =>
     dsimp only [emitHelperBody]
     rw [List.append_assoc]
-    apply sepFree_append_of_nonplus
-    · exact sepFree_replicate_nonplus .left (by decide) (r + 1)
+    apply sepFree_append
+    · exact sepFree_replicate_other .left (by decide) (by decide) (r + 1)
     · rw [List.replicate_succ]
-      exact sepFree_unary_cons _ .right (by decide) (List.replicate r .right)
-        (sepFree_replicate_nonplus .right (by decide) (r + 1))
+      exact sepFree_unary_cons _ .right (by decide) (by decide) (List.replicate r .right)
+        (sepFree_replicate_other .right (by decide) (by decide) (r + 1))
   | inc _ _ | dec _ _ | jump _ => trivial
 
 /-! ### Body parsing lemmas (`parseBody`) -/
@@ -572,11 +675,19 @@ private theorem parseBody_replicate_minus (k : Nat) (tail : List Symbol) :
   | zero => simp
   | succ j ih => simp [List.replicate_succ, ih]
 
-private theorem parseBody_replicate_right (k : Nat) (tail : List Symbol) :
+private theorem parseBody_replicate_right (k : Nat) (tail : List Symbol)
+    (ht : ∀ r, tail ≠ .left :: r) :
     parseBody (List.replicate k .right ++ tail) = List.replicate k (.move 1) ++ parseBody tail := by
   induction k with
   | zero => simp
-  | succ j ih => simp [List.replicate_succ, ih]
+  | succ j ih =>
+    simp only [List.replicate_succ, List.cons_append]
+    rw [parseBody_right_of_ne_left]
+    · rw [ih]
+    · intro r hr
+      cases j with
+      | zero => exact ht r (by simpa using hr)
+      | succ m => simp [List.replicate_succ] at hr
 
 private theorem parseBody_replicate_left (k : Nat) (tail : List Symbol) :
     parseBody (List.replicate k .left ++ tail) = List.replicate k (.move (-1)) ++ parseBody tail := by
@@ -615,7 +726,13 @@ private theorem parseBody_hash_bits (bits tail : List Symbol)
       | plus => rfl
       | minus => rfl
       | left => rfl
-      | right => rfl
+      | right =>
+        cases r with
+        | nil => rfl
+        | cons s2 r2 =>
+          cases s2 with
+          | left => rfl
+          | plus | minus | right | hash | atSign => rfl
   | cons b rest ih =>
     have hb := hbits b (List.mem_cons_self ..)
     have hrest : ∀ s ∈ rest, s = .hash ∨ s = .atSign :=
@@ -671,18 +788,19 @@ private theorem parseBody_emitBin (k : Nat) (hk : 1 ≤ k) (tail : List Symbol)
   rw [parseBody_hash_bits rest tail hrest htail 1, hval]
   rfl
 
-private theorem parseBody_emitSet (i : Nat) (dest : Option Nat) (tail : List Symbol) :
+private theorem parseBody_emitSet (i : Nat) (dest : Option Nat) (tail : List Symbol)
+    (ht : ∀ r, tail ≠ .left :: r) :
     parseBody (emitSet i dest ++ tail) = instrsSet i dest ++ parseBody tail := by
   unfold emitSet instrsSet
   simp only [List.cons_append, List.append_assoc, List.nil_append, parseBody_left]
   rw [parseBody_unary]
-  simp only [parseBody_right]
+  rw [parseBody_right_of_ne_left tail ht]
 
 private theorem parseBody_emitMain (entry : Option Nat) :
     parseBody (emitMain entry) = instrsMain entry := by
   unfold emitMain instrsMain
   simp only [List.cons_append, List.nil_append,
-    parseBody_right, parseBody_left, parseBody_plus]
+    parseBody_input, parseBody_left, parseBody_plus]
   rw [parseBody_unary]
   rfl
 
@@ -695,17 +813,17 @@ private theorem parseBody_emitInstrBody (m i : Nat) (ins : RMInstr) (hwf : ins.w
   | inc r dest =>
     unfold emitInstrBody instrsInstrBody
     simp only [List.append_assoc, List.cons_append]
-    rw [parseBody_replicate_right, parseBody_plus, parseBody_replicate_left]
-    have hs := parseBody_emitSet i dest []
+    rw [parseBody_replicate_right r _ (by intro _ h; cases h), parseBody_plus, parseBody_replicate_left]
+    have hs := parseBody_emitSet i dest [] (by intro _ h; cases h)
     simpa using hs
   | dec r dest =>
     unfold emitInstrBody instrsInstrBody
     simp only [List.append_assoc, List.cons_append]
-    rw [parseBody_replicate_right, parseBody_minus, parseBody_replicate_left]
-    have hs := parseBody_emitSet i dest []
+    rw [parseBody_replicate_right r _ (by intro _ h; cases h), parseBody_minus, parseBody_replicate_left]
+    have hs := parseBody_emitSet i dest [] (by intro _ h; cases h)
     simpa using hs
   | jump dest =>
-    have hs := parseBody_emitSet i dest []
+    have hs := parseBody_emitSet i dest [] (by intro _ h; cases h)
     simpa [emitInstrBody, instrsInstrBody] using hs
   | jnz r _ no =>
     unfold emitInstrBody instrsInstrBody
@@ -714,7 +832,8 @@ private theorem parseBody_emitInstrBody (m i : Nat) (ins : RMInstr) (hwf : ins.w
     | zero => omega
     | succ r' =>
       simp only [List.append_assoc]
-      rw [parseBody_emitSet, parseBody_replicate_right]
+      have ht1 : ∀ tl, (List.replicate (r' + 1) .right ++ (emitBin (2 + m + i) ++ List.replicate (r' + 1) .left)) ≠ .left :: tl := by
+        intro tl h; simp [List.replicate_succ] at h
       have hbin := parseBody_emitBin (2 + m + i) (by omega)
         (List.replicate (r' + 1) .left) (by
           intro s tl htl
@@ -722,6 +841,14 @@ private theorem parseBody_emitInstrBody (m i : Nat) (ins : RMInstr) (hwf : ins.w
           injection htl with hs _
           subst hs
           exact ⟨by decide, by decide⟩)
+      have ht2 : ∀ tl, (emitBin (2 + m + i) ++ List.replicate (r' + 1) .left) ≠ .left :: tl := by
+        intro tl h
+        rcases emitBinGo_spec (2 + m + i) (2 + m + i) (by omega) (Nat.le_refl _) [] (by intro s hs; cases hs) with
+          ⟨rest, heq, _, _⟩
+        unfold emitBin at h
+        rw [heq] at h
+        cases h
+      rw [parseBody_emitSet _ _ _ ht1, parseBody_replicate_right (r' + 1) _ ht2]
       have hleft := parseBody_replicate_left (r' + 1) []
       simp only [List.append_nil, parseBody_nil] at hleft
       rw [hbin, hleft]
@@ -733,18 +860,18 @@ private theorem parseBody_emitHelperBody (ins : RMInstr) :
   | jnz r yes no =>
     unfold emitHelperBody instrsHelperBody
     simp only [List.append_assoc]
-    have hright := parseBody_replicate_right (r + 1) []
+    have hright := parseBody_replicate_right (r + 1) [] (by intro _ h; cases h)
     simp only [List.append_nil, parseBody_nil] at hright
     rw [parseBody_replicate_left, parseBody_unary, hright]
   | inc _ _ | dec _ _ | jump _ => rfl
 
-/-- Master decoder correctness theorem: `decode (translate P)` produces exact xPromo mode
-    and the exact procedure list `translateProcs P`. -/
+/-- Master decoder correctness theorem: `decode (translate P)` produces the exact
+    procedure table `translateProcs P`. -/
 theorem decode_translate (P : RMProg) (hwf : P.wf) :
-    decode (translate P) = ⟨true, translateProcs P⟩ := by
+    decode (translate P) = ⟨translateProcs P⟩ := by
   unfold decode translate decodeSymbols
   rw [filterSymbols_renderSymbols]
-  have hsf : ∀ b ∈ translateBodies P, SepFree b := by
+  have hsfPos : ∀ b ∈ translateBodies P, SepFree b := by
     intro b hb
     simp only [translateBodies, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hb
     rcases hb with ((rfl | rfl) | hmem) | hmem
@@ -763,32 +890,44 @@ theorem decode_translate (P : RMProg) (hwf : P.wf) :
     · rw [List.mem_map] at hmem
       rcases hmem with ⟨ins, _, rfl⟩
       exact sepFree_emitHelperBody ins
+  have hsfNeg : ∀ b ∈ translateNegBodies P, SepFree b := by
+    intro b hb
+    simp only [translateNegBodies, List.mem_append] at hb
+    rcases hb with hrep | hmem
+    · rw [List.mem_replicate] at hrep
+      rw [hrep.2]
+      trivial
+    · rw [List.mem_map] at hmem
+      rcases hmem with ⟨ins, _, rfl⟩
+      exact sepFree_emitHelperBody ins
   have hne : translateBodies P ≠ [] := by simp [translateBodies]
-  have hsplit := splitBodies_joinBodies (translateBodies P) hne hsf
-  have hx : isXMode (joinBodies (translateBodies P)) = true := by
-    unfold translateBodies
-    simp [joinBodies, emitMain, isXMode]
-  rw [hx, hsplit]
-  congr 1
-  unfold translateBodies translateProcs
-  simp only [List.map_append, List.map_cons, List.map_nil, parseBody_emitMain,
-    parseBody_emitDispatcher]
-  congr 1
-  · congr 1
-    apply List.ext_getElem?
-    intro idx
-    simp only [List.getElem?_map, List.getElem?_mapIdx]
-    cases hget : P.instrs[idx]? with
-    | none => rfl
-    | some ins =>
-      simp only [Option.map_some]
-      exact congrArg some (parseBody_emitInstrBody P.instrs.length idx ins (hwf.2 idx ins hget))
-  · rw [List.map_map]
+  have hsplit := splitBodies_joinBoth (translateBodies P) (translateNegBodies P) hne hsfPos hsfNeg
+  rw [hsplit]
+  have hhelpers : (P.instrs.map emitHelperBody).map parseBody = P.instrs.map instrsHelperBody := by
+    rw [List.map_map]
     apply List.map_congr_left
     intro ins _
     exact parseBody_emitHelperBody ins
+  have hrep : (List.replicate (1 + P.instrs.length) ([] : List Symbol)).map parseBody =
+      List.replicate (1 + P.instrs.length) ([] : Body) := by
+    rw [List.map_replicate]; rfl
+  unfold translateBodies translateNegBodies translateProcs
+  simp only [List.map_append, List.map_cons, List.map_nil, parseBody_emitMain,
+    parseBody_emitDispatcher, hhelpers, hrep]
+  congr 1
+  congr 1
+  congr 1
+  congr 1
+  apply List.ext_getElem?
+  intro idx
+  simp only [List.getElem?_map, List.getElem?_mapIdx]
+  cases hget : P.instrs[idx]? with
+  | none => rfl
+  | some ins =>
+    simp only [Option.map_some]
+    exact congrArg some (parseBody_emitInstrBody P.instrs.length idx ins (hwf.2 idx ins hget))
 
-/-! ## 4. Small-Step Simulation of Register Machines by Promo v1 -/
+/-! ## 4. Small-Step Simulation of Register Machines by Promo v2 -/
 
 /-- Simulation invariant: Promo tape matches register-machine state `(pc, regs)`.
     - Cell `-2` holds `procNum pc` (`0` for halt, `2 + i` for label `i`).
@@ -807,14 +946,13 @@ private theorem getProc?_translateProcs_1 (P : RMProg) :
 
 private theorem getProc?_translateProcs_instr (P : RMProg) {i : Nat} {ins : RMInstr}
     (hget : P.instrs[i]? = some ins) :
-    getProc? (translateProcs P) (2 + i) = some (instrsInstrBody P.instrs.length i ins) := by
+    getProc? (translateProcs P) ((2 + i : Nat) : Int) = some (instrsInstrBody P.instrs.length i ins) := by
   have hi : i < P.instrs.length := by
     by_cases h : i < P.instrs.length
     · exact h
     · rw [List.getElem?_eq_none (Nat.le_of_not_lt h)] at hget
       cases hget
-  unfold getProc? translateProcs
-  simp only [List.cons_append, List.nil_append]
+  simp only [getProc?_ofNat, translateProcs, List.cons_append, List.nil_append]
   have heq : 2 + i = i + 1 + 1 := by omega
   rw [heq]
   simp only [List.getElem?_cons_succ]
@@ -824,9 +962,8 @@ private theorem getProc?_translateProcs_instr (P : RMProg) {i : Nat} {ins : RMIn
 
 private theorem getProc?_translateProcs_helper (P : RMProg) {i : Nat} {ins : RMInstr}
     (hget : P.instrs[i]? = some ins) :
-    getProc? (translateProcs P) (2 + P.instrs.length + i) = some (instrsHelperBody ins) := by
-  unfold getProc? translateProcs
-  simp only [List.cons_append, List.nil_append]
+    getProc? (translateProcs P) ((2 + P.instrs.length + i : Nat) : Int) = some (instrsHelperBody ins) := by
+  simp only [getProc?_ofNat, translateProcs, List.cons_append, List.nil_append]
   have heq : 2 + P.instrs.length + i = (P.instrs.length + i) + 1 + 1 := by omega
   rw [heq]
   simp only [List.getElem?_cons_succ]
@@ -836,25 +973,36 @@ private theorem getProc?_translateProcs_helper (P : RMProg) {i : Nat} {ins : RMI
   rw [hlen, Nat.add_sub_cancel_left, List.getElem?_map, hget]
   rfl
 
-private theorem exec_unary (procs : List Body) (d : Int) (t : Tape) (h : Int) (rest : List Instr) :
-    Steps procs ⟨t, h, instrsUnary d ++ rest⟩ ⟨t.add h d, h, rest⟩ := by
+private theorem getProc?_translateProcs_helper_neg (P : RMProg) {i : Nat} {ins : RMInstr}
+    (hget : P.instrs[i]? = some ins) :
+    getProc? (translateProcs P) (-((2 + P.instrs.length + i : Nat) : Int)) = some (instrsHelperBody ins) := by
+  rw [getProc?_neg_nat _ (by omega)]
+  simp only [translateProcs]
+  have hidx : 2 + P.instrs.length + i - 1 = (1 + P.instrs.length) + i := by omega
+  rw [hidx]
+  rw [List.getElem?_append_right (by simp)]
+  simp only [List.length_replicate, Nat.add_sub_cancel_left, List.getElem?_map, hget]
+  rfl
+
+private theorem exec_unary (procs : Procs) (d : Int) (t : Tape) (h : Int) (rest : List Instr) :
+    Steps procs ⟨t, h, instrsUnary d ++ rest, []⟩ ⟨t.add h d, h, rest, []⟩ := by
   unfold instrsUnary
   split
   · rename_i hge
-    have s := Steps.add_ones procs d.toNat t h rest
+    have s := Steps.add_ones procs d.toNat t h rest (inps := [])
     have hd : (d.toNat : Int) = d := Int.toNat_of_nonneg hge
     rw [hd] at s
     exact s
   · rename_i hlt
-    have s := Steps.sub_ones procs (-d).toNat t h rest
+    have s := Steps.sub_ones procs (-d).toNat t h rest (inps := [])
     have hd : -((-d).toNat : Int) = d := by omega
     rw [hd] at s
     exact s
 
-private theorem exec_set (procs : List Body) (i : Nat) (dest : Option Nat)
+private theorem exec_set (procs : Procs) (i : Nat) (dest : Option Nat)
     (t : Tape) (ht : t (-2) = (2 + i : Int)) (rest : List Instr) :
-    Steps procs ⟨t, -1, instrsSet i dest ++ rest⟩
-      ⟨t.set (-2) (procNum dest : Int), -1, rest⟩ := by
+    Steps procs ⟨t, -1, instrsSet i dest ++ rest, []⟩
+      ⟨t.set (-2) (procNum dest : Int), -1, rest, []⟩ := by
   unfold instrsSet
   simp only [List.cons_append, List.append_assoc, List.nil_append]
   apply Steps.trans (Steps.move_step t (-1) (-1) _)
@@ -872,49 +1020,47 @@ private theorem exec_set (procs : List Body) (i : Nat) (dest : Option Nat)
   rw [htape]
   exact Steps.refl _ _
 
-/-- Initialization: executing `instrsMain P.entry` from `initConfig` establishes `TapeMatches`
-    at head `-2` with pending `[.staticCall 1, .move 1, .move 1]`. -/
+/-- Initialization: executing `instrsMain P.entry` from `initConfig` on `[inp]` consumes `inp`
+    into cell `0` and establishes `TapeMatches` at head `-2` with empty remaining input stream. -/
 theorem exec_init (P : RMProg) (inp : Int) :
     ∃ t0 : Tape,
-      Steps (translateProcs P) ⟨Tape.init true inp, 0, instrsMain P.entry⟩
-        ⟨t0, -2, [.staticCall 1, .move 1, .move 1]⟩ ∧
+      Steps (translateProcs P) ⟨Tape.zero, 0, instrsMain P.entry, [inp]⟩
+        ⟨t0, -2, [.staticCall 1, .move 1, .move 1], []⟩ ∧
       TapeMatches t0 P.entry (Regs.init inp) := by
   unfold instrsMain
   simp only [List.cons_append, List.nil_append]
-  -- `> < < + <`
-  have s1 := Steps.move_step (procs := translateProcs P) (Tape.init true inp) 0 1
-    (.move (-1) :: .move (-1) :: .add 1 :: .move (-1) ::
-      (instrsUnary (procNum P.entry : Int) ++ [.staticCall 1, .move 1, .move 1]))
-  have s2 := Steps.move_step (procs := translateProcs P) (Tape.init true inp) (0 + 1) (-1)
+  -- `><` consumes `inp` into cell `0`, leaving empty input stream `[]`
+  have s1 := Steps.input_step_cons (procs := translateProcs P) Tape.zero 0 inp
     (.move (-1) :: .add 1 :: .move (-1) ::
-      (instrsUnary (procNum P.entry : Int) ++ [.staticCall 1, .move 1, .move 1]))
-  have s3 := Steps.move_step (procs := translateProcs P) (Tape.init true inp) (0 + 1 + (-1)) (-1)
+      (instrsUnary (procNum P.entry : Int) ++ [.staticCall 1, .move 1, .move 1])) []
+  let t0a := Tape.zero.set 0 inp
+  have s2 := Steps.move_step (procs := translateProcs P) t0a 0 (-1)
     (.add 1 :: .move (-1) ::
-      (instrsUnary (procNum P.entry : Int) ++ [.staticCall 1, .move 1, .move 1]))
-  have hneg1 : (0 : Int) + 1 + (-1) + (-1) = -1 := by omega
-  rw [hneg1] at s3
-  let t1 := (Tape.init true inp).add (-1) 1
-  have s4 := Steps.add_step (procs := translateProcs P) (Tape.init true inp) (-1) 1
-    (.move (-1) :: (instrsUnary (procNum P.entry : Int) ++ [.staticCall 1, .move 1, .move 1]))
+      (instrsUnary (procNum P.entry : Int) ++ [.staticCall 1, .move 1, .move 1])) (inps := [])
+  have hneg1 : (0 : Int) + (-1) = -1 := by omega
+  rw [hneg1] at s2
+  let t1 := t0a.add (-1) 1
+  have s4 := Steps.add_step (procs := translateProcs P) t0a (-1) 1
+    (.move (-1) :: (instrsUnary (procNum P.entry : Int) ++ [.staticCall 1, .move 1, .move 1])) (inps := [])
   have s5 := Steps.move_step (procs := translateProcs P) t1 (-1) (-1)
-    (instrsUnary (procNum P.entry : Int) ++ [.staticCall 1, .move 1, .move 1])
+    (instrsUnary (procNum P.entry : Int) ++ [.staticCall 1, .move 1, .move 1]) (inps := [])
   have hneg2 : (-1 : Int) + (-1) = -2 := by omega
   rw [hneg2] at s5
   have s6 := exec_unary (translateProcs P) (procNum P.entry : Int) t1 (-2)
     [.staticCall 1, .move 1, .move 1]
   refine ⟨t1.add (-2) (procNum P.entry : Int),
-    s1.trans (s2.trans (s3.trans (s4.trans (s5.trans s6)))), ?_⟩
+    s1.trans (s2.trans (s4.trans (s5.trans s6))), ?_⟩
   refine ⟨?_, ?_, ?_⟩
-  · simp [t1, Tape.init]
-  · simp [t1, Tape.init]
+  · simp [t1, t0a, Tape.zero]
+  · simp [t1, t0a, Tape.zero]
   · intro r hr
     have hne1 : ((r : Int) - 1) ≠ -2 := by omega
     have hne2 : ((r : Int) - 1) ≠ -1 := by omega
-    simp only [t1, Tape.add_other _ hne1, Tape.add_other _ hne2, Tape.init, ↓reduceIte, Regs.init]
+    simp only [t1, t0a, Tape.add_other _ hne1, Tape.add_other _ hne2, Regs.init]
     by_cases hr1 : r = 1
     · subst hr1; simp
     · have hne0 : ((r : Int) - 1) ≠ 0 := by omega
-      simp [hr1, hne0]
+      simp [hr1, hne0, Tape.zero]
 
 /-- Executing one instruction body `2 + i` starting at head `-1` updates the tape to match
     the resulting `(pc', regs')` and returns to head `-1`. -/
@@ -923,8 +1069,8 @@ private theorem exec_instrBody (P : RMProg) (hwf : P.wf) {i : Nat} {ins : RMInst
     (hstep : rmStep P ⟨some i, regs⟩ = some ⟨pc', regs'⟩)
     {t : Tape} (hm : TapeMatches t (some i) regs) (rest : List Instr) :
     ∃ t' : Tape,
-      Steps (translateProcs P) ⟨t, -1, instrsInstrBody P.instrs.length i ins ++ rest⟩
-        ⟨t', -1, rest⟩ ∧
+      Steps (translateProcs P) ⟨t, -1, instrsInstrBody P.instrs.length i ins ++ rest, []⟩
+        ⟨t', -1, rest, []⟩ ∧
       TapeMatches t' pc' regs' := by
   have hins := hwf.2 i ins hget
   rcases hm with ⟨ht2, ht1, hregs⟩
@@ -938,15 +1084,15 @@ private theorem exec_instrBody (P : RMProg) (hwf : P.wf) {i : Nat} {ins : RMInst
     simp only [List.append_assoc, List.cons_append]
     -- `>^r`
     have s1 := Steps.move_rights (translateProcs P) r t (-1)
-      (.add 1 :: (List.replicate r (.move (-1)) ++ (instrsSet i dest ++ rest)))
+      (.add 1 :: (List.replicate r (.move (-1)) ++ (instrsSet i dest ++ rest))) (inps := [])
     -- `+` at cell `-1 + r = r - 1`
     have haddr : (-1 : Int) + (r : Int) = (r : Int) - 1 := by omega
     rw [haddr] at s1
     have s2 := Steps.add_step (procs := translateProcs P) t ((r : Int) - 1) 1
-      (List.replicate r (.move (-1)) ++ (instrsSet i dest ++ rest))
+      (List.replicate r (.move (-1)) ++ (instrsSet i dest ++ rest)) (inps := [])
     let t1 := t.add ((r : Int) - 1) 1
     -- `<^r` back to `-1`
-    have s3 := Steps.move_lefts (translateProcs P) r t1 ((r : Int) - 1) (instrsSet i dest ++ rest)
+    have s3 := Steps.move_lefts (translateProcs P) r t1 ((r : Int) - 1) (instrsSet i dest ++ rest) (inps := [])
     have hback : (r : Int) - 1 - (r : Int) = -1 := by omega
     rw [hback] at s3
     -- `Set(i, dest)`
@@ -973,13 +1119,13 @@ private theorem exec_instrBody (P : RMProg) (hwf : P.wf) {i : Nat} {ins : RMInst
     dsimp only [instrsInstrBody]
     simp only [List.append_assoc, List.cons_append]
     have s1 := Steps.move_rights (translateProcs P) r t (-1)
-      (.add (-1) :: (List.replicate r (.move (-1)) ++ (instrsSet i dest ++ rest)))
+      (.add (-1) :: (List.replicate r (.move (-1)) ++ (instrsSet i dest ++ rest))) (inps := [])
     have haddr : (-1 : Int) + (r : Int) = (r : Int) - 1 := by omega
     rw [haddr] at s1
     have s2 := Steps.add_step (procs := translateProcs P) t ((r : Int) - 1) (-1)
-      (List.replicate r (.move (-1)) ++ (instrsSet i dest ++ rest))
+      (List.replicate r (.move (-1)) ++ (instrsSet i dest ++ rest)) (inps := [])
     let t1 := t.add ((r : Int) - 1) (-1)
-    have s3 := Steps.move_lefts (translateProcs P) r t1 ((r : Int) - 1) (instrsSet i dest ++ rest)
+    have s3 := Steps.move_lefts (translateProcs P) r t1 ((r : Int) - 1) (instrsSet i dest ++ rest) (inps := [])
     have hback : (r : Int) - 1 - (r : Int) = -1 := by omega
     rw [hback] at s3
     have ht1_m2 : t1 (-2) = (2 + i : Int) := by
@@ -1022,34 +1168,41 @@ private theorem exec_instrBody (P : RMProg) (hwf : P.wf) {i : Nat} {ins : RMInst
     let t1 := t.set (-2) (procNum no : Int)
     -- Step 2: move right `r` to cell `r - 1`
     have s2 := Steps.move_rights (translateProcs P) r t1 (-1)
-      (.staticCall (2 + P.instrs.length + i) :: (List.replicate r (.move (-1)) ++ rest))
+      (.staticCall (2 + P.instrs.length + i) :: (List.replicate r (.move (-1)) ++ rest)) (inps := [])
     have haddr : (-1 : Int) + (r : Int) = (r : Int) - 1 := by omega
     rw [haddr] at s2
     have hcell : t1 ((r : Int) - 1) = regs r := by
       have hne : ((r : Int) - 1) ≠ -2 := by omega
       simp [t1, hne, hregs r hr]
     by_cases hnz : regs r ≠ 0
-    · -- Nonzero branch: enter helper `2 + m + i`!
-      have hhelp := getProc?_translateProcs_helper P hget
-      have s3 := Steps.staticCall_enter t1 ((r : Int) - 1) (2 + P.instrs.length + i)
-        (instrsHelperBody (.jnz r yes no)) (List.replicate r (.move (-1)) ++ rest)
-        (by rw [hcell]; exact hnz) hhelp
+    · -- Nonzero branch: enter helper `+(2 + m + i)` if positive or `-(2 + m + i)` if negative!
+      have s3 : Steps (translateProcs P)
+          ⟨t1, (r : Int) - 1, .staticCall (2 + P.instrs.length + i) :: (List.replicate r (.move (-1)) ++ rest), []⟩
+          ⟨t1, (r : Int) - 1, instrsHelperBody (.jnz r yes no) ++ (List.replicate r (.move (-1)) ++ rest), []⟩ := by
+        by_cases hpos : 0 < regs r
+        · exact Steps.staticCall_enter t1 ((r : Int) - 1) (2 + P.instrs.length + i)
+            (instrsHelperBody (.jnz r yes no)) (List.replicate r (.move (-1)) ++ rest)
+            (by rw [hcell]; exact hpos) (getProc?_translateProcs_helper P hget)
+        · have hneg : regs r < 0 := by omega
+          exact Steps.staticCall_enter_neg t1 ((r : Int) - 1) (2 + P.instrs.length + i)
+            (instrsHelperBody (.jnz r yes no)) (List.replicate r (.move (-1)) ++ rest)
+            (by rw [hcell]; exact hneg) (getProc?_translateProcs_helper_neg P hget)
       -- Helper: `<^{r+1}` to `-2`, `U(p(yes) - p(no))`, `>^{r+1}` back to `r - 1`
       dsimp only [instrsHelperBody] at s3
       simp only [List.append_assoc] at s3
       have s4 := Steps.move_lefts (translateProcs P) (r + 1) t1 ((r : Int) - 1)
         (instrsUnary ((procNum yes : Int) - (procNum no : Int)) ++
-          (List.replicate (r + 1) (.move 1) ++ (List.replicate r (.move (-1)) ++ rest)))
+          (List.replicate (r + 1) (.move 1) ++ (List.replicate r (.move (-1)) ++ rest))) (inps := [])
       have hm2 : (r : Int) - 1 - ((r + 1 : Nat) : Int) = -2 := by omega
       rw [hm2] at s4
       have s5 := exec_unary (translateProcs P) ((procNum yes : Int) - (procNum no : Int)) t1 (-2)
         (List.replicate (r + 1) (.move 1) ++ (List.replicate r (.move (-1)) ++ rest))
       let t2 := t1.add (-2) ((procNum yes : Int) - (procNum no : Int))
       have s6 := Steps.move_rights (translateProcs P) (r + 1) t2 (-2)
-        (List.replicate r (.move (-1)) ++ rest)
+        (List.replicate r (.move (-1)) ++ rest) (inps := [])
       have hret : (-2 : Int) + ((r + 1 : Nat) : Int) = (r : Int) - 1 := by omega
       rw [hret] at s6
-      have s7 := Steps.move_lefts (translateProcs P) r t2 ((r : Int) - 1) rest
+      have s7 := Steps.move_lefts (translateProcs P) r t2 ((r : Int) - 1) rest (inps := [])
       have hback : (r : Int) - 1 - (r : Int) = -1 := by omega
       rw [hback] at s7
       refine ⟨t2, s1.trans (s2.trans (s3.trans (s4.trans (s5.trans (s6.trans s7))))), ?_, ?_, ?_⟩
@@ -1063,8 +1216,8 @@ private theorem exec_instrBody (P : RMProg) (hwf : P.wf) {i : Nat} {ins : RMInst
       simp only [hrz, ne_eq, not_true_eq_false, ↓reduceIte]
       have hz : t1 ((r : Int) - 1) = 0 := by rw [hcell, hrz]
       have s3 := Steps.staticCall_skip_zero (procs := translateProcs P) t1 ((r : Int) - 1)
-        (2 + P.instrs.length + i) (List.replicate r (.move (-1)) ++ rest) hz
-      have s4 := Steps.move_lefts (translateProcs P) r t1 ((r : Int) - 1) rest
+        (2 + P.instrs.length + i) (List.replicate r (.move (-1)) ++ rest) (inps := []) hz
+      have s4 := Steps.move_lefts (translateProcs P) r t1 ((r : Int) - 1) rest (inps := [])
       have hback : (r : Int) - 1 - (r : Int) = -1 := by omega
       rw [hback] at s4
       refine ⟨t1, s1.trans (s2.trans (s3.trans s4)), ?_, ?_, ?_⟩
@@ -1080,8 +1233,8 @@ theorem simulate_rmStep (P : RMProg) (hwf : P.wf) {c1 c2 : RMConfig}
     (hstep : rmStep P c1 = some c2) {t1 : Tape} (hm1 : TapeMatches t1 c1.pc c1.regs) :
     ∃ n : Nat, ∃ t2 : Tape, 1 ≤ n ∧
       StepN (translateProcs P) n
-        ⟨t1, -2, [.staticCall 1, .move 1, .move 1]⟩
-        ⟨t2, -2, [.staticCall 1, .move 1, .move 1]⟩ ∧
+        ⟨t1, -2, [.staticCall 1, .move 1, .move 1], []⟩
+        ⟨t2, -2, [.staticCall 1, .move 1, .move 1], []⟩ ∧
       TapeMatches t2 c2.pc c2.regs := by
   cases hpc : c1.pc with
   | none => simp [rmStep, hpc] at hstep
@@ -1091,27 +1244,27 @@ theorem simulate_rmStep (P : RMProg) (hwf : P.wf) {c1 c2 : RMConfig}
     | some ins =>
       rw [hpc] at hm1
       -- Step 1 (explicit 1 step!): staticCall 1 enters dispatcher `@#`
-      have hnz : t1 (-2) ≠ 0 := by
+      have hpos : 0 < t1 (-2) := by
         have := hm1.1
         simp only [procNum] at this
         omega
-      have step1 : step (translateProcs P) ⟨t1, -2, [.staticCall 1, .move 1, .move 1]⟩ =
-          some ⟨t1, -2, [.dynCall 1, .staticCall 1, .move 1, .move 1]⟩ := by
-        simp [step, hnz, getProc?_translateProcs_1, instrsDispatcher]
+      have step1 : step (translateProcs P) ⟨t1, -2, [.staticCall 1, .move 1, .move 1], []⟩ =
+          some ⟨t1, -2, [.dynCall 1, .staticCall 1, .move 1, .move 1], []⟩ := by
+        simp [step, hpos, getProc?_translateProcs_1, instrsDispatcher]
       -- Step 2: dynCall 1 reads `t1 (-2) = 2 + i`, moves to `-1`, enters proc `2 + i`
-      have hproc : getProc? (translateProcs P) (2 + i) =
+      have hproc : getProc? (translateProcs P) ((2 + i : Nat) : Int) =
           some (instrsInstrBody P.instrs.length i ins) :=
         getProc?_translateProcs_instr P hget
       have s2 : Steps (translateProcs P)
-          ⟨t1, -2, [.dynCall 1, .staticCall 1, .move 1, .move 1]⟩
+          ⟨t1, -2, [.dynCall 1, .staticCall 1, .move 1, .move 1], []⟩
           ⟨t1, -1, instrsInstrBody P.instrs.length i ins ++
-            [.schedMove 1, .staticCall 1, .move 1, .move 1]⟩ := by
+            [.schedMove (-1), .staticCall 1, .move 1, .move 1], []⟩ := by
         have hguard : t1 ((-2 : Int) + (1 : Nat)) ≠ 0 := by
           have heq : (-2 : Int) + ((1 : Nat) : Int) = -1 := by omega
           rw [heq, hm1.2.1]
           omega
         have sd := Steps.dynCall_enter (procs := translateProcs P) t1 (-2) 1 (2 + i)
-          (instrsInstrBody P.instrs.length i ins) [.staticCall 1, .move 1, .move 1]
+          (instrsInstrBody P.instrs.length i ins) [.staticCall 1, .move 1, .move 1] (inps := [])
           hm1.1 hguard hproc
         have heq : (-2 : Int) + ((1 : Nat) : Int) = -1 := by omega
         rw [heq] at sd
@@ -1123,15 +1276,15 @@ theorem simulate_rmStep (P : RMProg) (hwf : P.wf) {c1 c2 : RMConfig}
         subst hpc
         cases c2 with
         | mk pc2 regs2 =>
-          rcases exec_instrBody P hwf hget hstep hm1 [.schedMove 1, .staticCall 1, .move 1, .move 1]
+          rcases exec_instrBody P hwf hget hstep hm1 [.schedMove (-1), .staticCall 1, .move 1, .move 1]
             with ⟨t2, s3, hm2⟩
           -- Step 4: scheduled left move returns from `-1` to `-2`
           have s4 : Steps (translateProcs P)
-              ⟨t2, -1, [.schedMove 1, .staticCall 1, .move 1, .move 1]⟩
-              ⟨t2, -2, [.staticCall 1, .move 1, .move 1]⟩ := by
-            have sm := Steps.schedMove_step (procs := translateProcs P) t2 (-1) 1
-              [.staticCall 1, .move 1, .move 1]
-            have heq : (-1 : Int) - (1 : Nat) = -2 := by omega
+              ⟨t2, -1, [.schedMove (-1), .staticCall 1, .move 1, .move 1], []⟩
+              ⟨t2, -2, [.staticCall 1, .move 1, .move 1], []⟩ := by
+            have sm := Steps.schedMove_step (procs := translateProcs P) t2 (-1) (-1)
+              [.staticCall 1, .move 1, .move 1] (inps := [])
+            have heq : (-1 : Int) + (-1 : Int) = -2 := by omega
             rw [heq] at sm
             exact sm
           rcases s2.trans (s3.trans s4) with ⟨m, hm⟩
@@ -1142,8 +1295,8 @@ theorem simulate_rmStepN (P : RMProg) (hwf : P.wf) {k : Nat} {c1 c2 : RMConfig}
     (hrun : RMStepN P k c1 c2) {t1 : Tape} (hm1 : TapeMatches t1 c1.pc c1.regs) :
     ∃ n : Nat, ∃ t2 : Tape, k ≤ n ∧
       StepN (translateProcs P) n
-        ⟨t1, -2, [.staticCall 1, .move 1, .move 1]⟩
-        ⟨t2, -2, [.staticCall 1, .move 1, .move 1]⟩ ∧
+        ⟨t1, -2, [.staticCall 1, .move 1, .move 1], []⟩
+        ⟨t2, -2, [.staticCall 1, .move 1, .move 1], []⟩ ∧
       TapeMatches t2 c2.pc c2.regs := by
   induction hrun generalizing t1 with
   | refl _ =>
@@ -1156,12 +1309,12 @@ theorem simulate_rmStepN (P : RMProg) (hwf : P.wf) {k : Nat} {c1 c2 : RMConfig}
 /-- Final exit: when `pc = none`, cell `-2` is `0`, so `#` skips and `>>` lands on `R₁` (cell `0`). -/
 private theorem exec_halt_finish (P : RMProg) {t : Tape} {regs : Regs}
     (hm : TapeMatches t none regs) :
-    Steps (translateProcs P) ⟨t, -2, [.staticCall 1, .move 1, .move 1]⟩ ⟨t, 0, []⟩ ∧
+    Steps (translateProcs P) ⟨t, -2, [.staticCall 1, .move 1, .move 1], []⟩ ⟨t, 0, [], []⟩ ∧
     t 0 = regs 1 := by
   have hz : t (-2) = 0 := hm.1
-  have s1 := Steps.staticCall_skip_zero (procs := translateProcs P) t (-2) 1 [.move 1, .move 1] hz
-  have s2 := Steps.move_step (procs := translateProcs P) t (-2) 1 [.move 1]
-  have s3 := Steps.move_step (procs := translateProcs P) t (-2 + 1) 1 []
+  have s1 := Steps.staticCall_skip_zero (procs := translateProcs P) t (-2) 1 [.move 1, .move 1] (inps := []) hz
+  have s2 := Steps.move_step (procs := translateProcs P) t (-2) 1 [.move 1] (inps := [])
+  have s3 := Steps.move_step (procs := translateProcs P) t (-2 + 1) 1 [] (inps := [])
   have h0 : (-2 : Int) + 1 + 1 = 0 := by omega
   rw [h0] at s3
   refine ⟨s1.trans (s2.trans s3), ?_⟩
@@ -1171,17 +1324,17 @@ private theorem exec_halt_finish (P : RMProg) {t : Tape} {regs : Regs}
 theorem translate_halts {P : RMProg} (hwf : P.wf) {inp out : Int}
     (hh : RMHaltsWith P inp out) : HaltsWith (translate P) inp out := by
   rcases hh with ⟨regs', ⟨k, hk⟩, hout⟩
-  unfold HaltsWith
+  unfold HaltsWith HaltsWithStream
   rw [decode_translate P hwf]
   dsimp only [initConfig, getProc?_translateProcs_0, Option.getD_some]
   rcases exec_init P inp with ⟨t0, hinit, hm0⟩
   rcases simulate_rmStepN P hwf hk hm0 with ⟨n, t', _, hsim, hm'⟩
   rcases exec_halt_finish P hm' with ⟨hfin, ht0⟩
-  exact ⟨⟨t', 0, []⟩, Steps.trans hinit (Steps.trans ⟨n, hsim⟩ hfin), rfl, by
+  exact ⟨⟨t', 0, [], []⟩, Steps.trans hinit (Steps.trans ⟨n, hsim⟩ hfin), rfl, by
     simpa [hout] using ht0⟩
 
 /-- Helper: if a configuration reaches another in `n ≥ N` steps, it takes at least `N` steps. -/
-private theorem stepN_prefix {procs : List Body} {n N : Nat} {c1 c2 : Config}
+private theorem stepN_prefix {procs : Procs} {n N : Nat} {c1 c2 : Config}
     (h : StepN procs n c1 c2) (hle : N ≤ n) : ∃ c, StepN procs N c1 c := by
   induction N generalizing n c1 with
   | zero => exact ⟨c1, .refl c1⟩
@@ -1195,7 +1348,7 @@ private theorem stepN_prefix {procs : List Body} {n N : Nat} {c1 c2 : Config}
 /-- Forward divergence simulation: if `P` diverges on `inp`, so does `translate P`. -/
 theorem translate_diverges {P : RMProg} (hwf : P.wf) {inp : Int}
     (hd : RMDiverges P inp) : Diverges (translate P) inp := by
-  unfold Diverges
+  unfold Diverges DivergesStream
   rw [decode_translate P hwf]
   dsimp only [initConfig, getProc?_translateProcs_0, Option.getD_some]
   rcases exec_init P inp with ⟨t0, ⟨n0, hinit⟩, hm0⟩
@@ -1426,7 +1579,7 @@ def wrapSigned (P : RMProg) : RMProg :=
               decodeAdapterInstrs (22 + P.instrs.length) (P.maxReg + 1)
     entry := some 0 }
 
-/-- Compile a natural-code register machine into a native signed `Int → Int` xPromo program. -/
+/-- Compile a natural-code register machine into a native signed `Int → Int` Promo v2 program. -/
 def translateSigned (P : RMProg) : String :=
   translate (wrapSigned P)
 

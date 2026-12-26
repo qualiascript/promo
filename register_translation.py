@@ -35,7 +35,14 @@ def translate(rows, entry):
             case _:
                 raise ValueError(f"invalid register instruction {instruction!r}")
         labels.append(body)
-    return "+-".join([main, "@#", *labels, *helpers])
+    pos = "+-".join([main, "@#", *labels, *helpers])
+    if not helpers:
+        return pos
+    # Mirror JNZ helpers into negative slots -(2 + len(rows)) .. so signed tests
+    # work uniformly for both positive and negative register values in Promo v2.
+    neg_pad = "-+" * (1 + len(rows))
+    neg_helpers = "".join("-+" + h for h in helpers)
+    return pos + neg_pad + neg_helpers
 
 
 def translate_signed(rows, entry):

@@ -99,9 +99,9 @@ def body (m : Nat) : Body :=
     List.replicate m (.add 1)
 
 /-- One guarded call, with an arbitrary continuation. No cell to the right changes. -/
-theorem run {procs : List Body} {m : Nat} (hp : getProc? procs 1 = some (body m))
+theorem run {procs : Procs} {m : Nat} (hp : getProc? procs 1 = some (body m))
     {t : Tape} {h : Int} {xs : List Nat} (a : Cells t h xs) (rest : Body) :
-    ∃ t', Steps procs ⟨t, h, .staticCall 1 :: rest⟩ ⟨t', h, rest⟩ ∧
+    ∃ t', Steps procs ⟨t, h, .staticCall 1 :: rest, []⟩ ⟨t', h, rest, []⟩ ∧
       Cells t' h (cascade m 1 xs) ∧ ∀ j > h, t' j = t j := by
   induction xs using (measure (@List.length Nat)).wf.induction generalizing t h rest with
   | h xs shorter =>
@@ -143,25 +143,34 @@ theorem run {procs : List Body} {m : Nat} (hp : getProc? procs 1 = some (body m)
 
 /-- Enter the same procedure dynamically and account for its scheduled left move.
     Even when the guard is zero, both calls have the same continuation at the guard. -/
-theorem dynamic {procs : List Body} {m : Nat} (hp : getProc? procs 1 = some (body m))
+theorem dynamic {procs : Procs} {m : Nat} (hp : getProc? procs 1 = some (body m))
     {t : Tape} {h : Int} {xs : List Nat} (a : Cells t h xs)
     (n : Nat) (sel : t (h - n) = 1) (rest : Body) :
-    ∃ t', Steps procs ⟨t, h - n, .dynCall n :: rest⟩ ⟨t', h - n, rest⟩ ∧
+    ∃ t', Steps procs ⟨t, h - n, .dynCall n :: rest, []⟩ ⟨t', h - n, rest, []⟩ ∧
       Cells t' h (cascade m 1 xs) ∧ ∀ j > h, t' j = t j := by
-  obtain ⟨u, ⟨_, hs⟩, hu, hr⟩ := run hp a (.schedMove n :: rest)
-  have he : step procs ⟨t, h - n, .dynCall n :: rest⟩ =
-      step procs ⟨t, h, .staticCall 1 :: .schedMove n :: rest⟩ := by
-    simp [step, sel]
+  have hnn : 0 ≤ t h := by
+    cases xs with
+    | nil => rw [a h (Int.le_refl h)]; omega
+    | cons x _ => rw [a.1]; omega
+  obtain ⟨u, ⟨_, hs⟩, hu, hr⟩ := run hp a (.schedMove (-(n : Int)) :: rest)
+  have he : step procs ⟨t, h - n, .dynCall n :: rest, []⟩ =
+      step procs ⟨t, h, .staticCall 1 :: .schedMove (-(n : Int)) :: rest, []⟩ := by
+    by_cases hz : t h = 0
+    · simp [step, sel, hz]
+    · have hpos : 0 < t h := by omega
+      simp [step, sel, hz, hpos]
   refine ⟨u, ?_, hu, hr⟩
-  apply Steps.trans _ (schedMove_step u h n rest)
+  have hret := schedMove_step (procs := procs) u h (-(n : Int)) rest (inps := [])
+  rw [show h + -(n : Int) = h - n by omega] at hret
+  apply Steps.trans _ hret
   cases hs with
   | tail hstep htail => exact ⟨_, .tail (he.trans hstep) htail⟩
 
 /-- In particular, `@@` at the leftmost 1 in the row `1, y, x` returns to that
     cell with the indicated power. Only its value and the empty left side matter. -/
-theorem double_call {procs : List Body} {m x y : Nat} (hp : getProc? procs 1 = some (body m))
+theorem double_call {procs : Procs} {m x y : Nat} (hp : getProc? procs 1 = some (body m))
     {t : Tape} {h : Int} (a : Cells t h [x, y, 1]) (rest : Body) :
-    ∃ t', Steps procs ⟨t, h - 2, .dynCall 2 :: rest⟩ ⟨t', h - 2, rest⟩ ∧
+    ∃ t', Steps procs ⟨t, h - 2, .dynCall 2 :: rest, []⟩ ⟨t', h - 2, rest, []⟩ ∧
       Cells t' (h - 2) [m ^ (y * geom m x)] := by
   have h2 : h - 1 - 1 = h - (2 : Nat) := by omega
   have sel : t (h - (2 : Nat)) = 1 := by rw [← h2]; exact a.2.2.1

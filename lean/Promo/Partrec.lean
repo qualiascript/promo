@@ -5,9 +5,9 @@ namespace Promo.Partrec
 open Promo Promo.RM
 
 /-!
-# Kleene Partial Recursive Functions and Turing Completeness of Promo v1
+# Kleene Partial Recursive Functions and Turing Completeness of Promo v2
 
-This module proves full Turing completeness of Promo v1 with zero external
+This module proves full Turing completeness of Promo v2 with zero external
 dependencies and zero custom axioms:
 
 1. **Kleene Partial Recursive Functions** (`PartrecCode k` and `PartrecEval`):
@@ -20,10 +20,10 @@ dependencies and zero custom axioms:
    outputs and divergence.
 4. **Main Turing Completeness Theorems**:
    - `promo_turing_complete_nat`: every unary partial recursive function `ℕ →. ℕ`
-     is computed by an explicit six-symbol xPromo word (`compileToPromoNat c`).
+     is computed by an explicit six-symbol Promo v2 word (`compileToPromoNat c`).
    - `promo_turing_complete_int`: every unary partial computable function `ℤ →. ℤ`
      (encoded via the canonical `ℤ ≃ ℕ` bijection `encodeInt`/`decodeInt`) is computed
-     by an explicit six-symbol xPromo word (`compileToPromoInt c`).
+     by an explicit six-symbol Promo v2 word (`compileToPromoInt c`).
 -/
 
 /-! ## 1. Kleene Partial Recursive Functions -/
@@ -1713,18 +1713,18 @@ theorem compileUnary_nonneg (c : PartrecCode 1) (n : Nat) (out : Int)
     have hd := translate_diverges (compileUnary_wf c) (compileUnary_diverges c n hconv)
     exact not_halts_and_diverges hp hd
 
-/-- Explicit six-symbol xPromo compiler for unary partial recursive functions on `ℕ`. -/
+/-- Explicit six-symbol Promo v2 compiler for unary partial recursive functions on `ℕ`. -/
 def compileToPromoNat (c : PartrecCode 1) : String :=
   translate (compileUnary c)
 
-/-- Explicit six-symbol xPromo compiler for unary partial computable functions on `ℤ`
+/-- Explicit six-symbol Promo v2 compiler for unary partial computable functions on `ℤ`
     (acting on native signed Promo cells via `encodeInt`/`decodeInt`). -/
 def compileToPromoInt (c : PartrecCode 1) : String :=
   translateSigned (compileUnary c)
 
 /-- **Turing Completeness of Promo v1 (on `ℕ`)**:
     Every unary Kleene partial recursive function `c : PartrecCode 1` is computed by the
-    six-symbol xPromo word `compileToPromoNat c`:
+    six-symbol Promo v2 word `compileToPromoNat c`:
     - It halts on `(x : Int)` with `(y : Int)` iff `PartrecEval c (fun _ => x) y`.
     - It diverges on `(x : Int)` iff `c` is undefined at `x`. -/
 theorem promo_turing_complete_nat (c : PartrecCode 1) (x : Nat) :
@@ -1758,7 +1758,7 @@ theorem promo_turing_complete_nat (c : PartrecCode 1) (x : Nat) :
 /-- **Turing Completeness of Promo v1 (on native signed `ℤ`)**:
     For every unary partial computable function on `ℤ` (represented via the canonical
     `ℤ ≃ ℕ` bijection `encodeInt`/`decodeInt` by any `c : PartrecCode 1`), the explicit
-    six-symbol xPromo word `compileToPromoInt c` computes it natively on signed integer inputs:
+    six-symbol Promo v2 word `compileToPromoInt c` computes it natively on signed integer inputs:
     - It halts on `x : Int` with `y : Int` iff `PartrecEval c (fun _ => encodeInt x) (encodeInt y)`.
     - It diverges on `x : Int` iff `c` is undefined at `encodeInt x`. -/
 theorem promo_turing_complete_int (c : PartrecCode 1) (x : Int) :

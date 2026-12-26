@@ -2,6 +2,7 @@ import Promo.Syntax
 import Promo.Semantics
 import Promo.Shortcuts
 import Promo.Evaluator
+import Promo.ThreeMode
 import Promo.Bounds
 import Promo.Kolmogorov
 import Promo.RegisterMachine
