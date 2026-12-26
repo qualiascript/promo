@@ -1,7 +1,7 @@
 import Promo.Cascade
 
 /-!
-# Power towers in iPromo
+# Power towers in Promo
 
 The prefix `>+<@` arranges for the remaining instructions of main to run twice,
 with a scheduled move left in between. The second procedure is the multiplier
@@ -91,9 +91,9 @@ private def stage (r : Nat) : Body :=
 /-- The outer `@` calls main on cell 1. The inner `@` calls procedure 1 on cell 2.
     Both cells now hold `m`, and the head is on cell 1. -/
 private theorem setup (m : Nat) (s : Body) :
-    ∃ t, Steps [start ++ s, body m] ⟨Tape.zero, 0, start ++ s⟩
-      ⟨t, 1, s ++ .schedMove 1 :: s⟩ ∧ Cells t 2 [m, m] ∧ t 3 = 0 := by
-  let procs := [start ++ s, body m]
+    ∃ t, Steps (Procs.ofNonneg [start ++ s, body m]) ⟨Tape.zero, 0, start ++ s, []⟩
+      ⟨t, 1, s ++ .schedMove (-1) :: s, []⟩ ∧ Cells t 2 [m, m] ∧ t 3 = 0 := by
+  let procs := Procs.ofNonneg [start ++ s, body m]
   let a := Tape.zero.add 1 1
   let b := a.add 2 1
   have hb : Cells b 2 [1, 1] := by
@@ -101,7 +101,7 @@ private theorem setup (m : Nat) (s : Body) :
     intro j hj
     simp [b, a, Tape.zero, show j ≠ 2 by omega, show j ≠ 1 by omega]
   have hp : getProc? procs 1 = some (body m) := rfl
-  obtain ⟨t, hs, ht, hr⟩ := dynamic hp hb 1 (by simp [b, a, Tape.zero]) (s ++ .schedMove 1 :: s)
+  obtain ⟨t, hs, ht, hr⟩ := dynamic hp hb 1 (by simp [b, a, Tape.zero]) (s ++ .schedMove (-1) :: s)
   refine ⟨t, ?_, ?_, by rw [hr 3 (by decide)]; simp [b, a, Tape.zero]⟩
   · simp only [start, List.cons_append, List.nil_append]
     apply Steps.trans (move_step _ 0 1 _)
@@ -137,9 +137,9 @@ private theorem prepare {t : Tape} {h : Int} {x y : Nat} (a : Cells t h [x, y]) 
 
 /-- Each `<+@` writes 1 on a fresh cell and calls the multiplier on the old one.
     This replaces the 1 by `m^x` and returns to it. -/
-private theorem run_lifts {procs : List Body} {m : Nat} (hp : getProc? procs 1 = some (body m))
+private theorem run_lifts {procs : Procs} {m : Nat} (hp : getProc? procs 1 = some (body m))
     (r : Nat) {t : Tape} {h : Int} {x : Nat} (a : Cells t h [x]) (rest : Body) :
-    ∃ u, Steps procs ⟨t, h, lifts r ++ rest⟩ ⟨u, h - r, rest⟩ ∧
+    ∃ u, Steps procs ⟨t, h, lifts r ++ rest, []⟩ ⟨u, h - r, rest, []⟩ ∧
       Cells u (h - r) [tower m r x] := by
   induction r generalizing t h x with
   | zero =>
@@ -164,9 +164,9 @@ private theorem run_lifts {procs : List Body} {m : Nat} (hp : getProc? procs 1 =
     apply Steps.trans (add_step t (h - 1) 1 _)
     exact hu.trans hv
 
-private theorem run_stage {procs : List Body} {m : Nat} (hp : getProc? procs 1 = some (body m))
+private theorem run_stage {procs : Procs} {m : Nat} (hp : getProc? procs 1 = some (body m))
     (r : Nat) {t : Tape} {h : Int} {x y : Nat} (a : Cells t h [x, y]) (rest : Body) :
-    ∃ u, Steps procs ⟨t, h - 1, stage r ++ rest⟩ ⟨u, h - 2 - r, rest⟩ ∧
+    ∃ u, Steps procs ⟨t, h - 1, stage r ++ rest, []⟩ ⟨u, h - 2 - r, rest, []⟩ ∧
       Cells u (h - 2 - r) [tower m r (m ^ ((y + 1) * geom m x))] := by
   obtain ⟨v, hv, av⟩ := double_call hp (prepare a) (lifts r ++ rest)
   obtain ⟨u, hu, au⟩ := run_lifts hp r av rest
@@ -180,32 +180,36 @@ private theorem run_stage {procs : List Body} {m : Nat} (hp : getProc? procs 1 =
 
 private theorem run (m r : Nat) :
     let main := start ++ stage r
-    ∃ c, Steps [main, body m] ⟨Tape.zero, 0, main⟩ c ∧
+    ∃ c, Steps (Procs.ofNonneg [main, body m]) ⟨Tape.zero, 0, main, []⟩ c ∧
       c.pending = [] ∧ c.tape c.head = (output m r : Int) := by
   intro main
-  have hp : getProc? [main, body m] 1 = some (body m) := rfl
+  have hp : getProc? (Procs.ofNonneg [main, body m]) 1 = some (body m) := rfl
   obtain ⟨t, ht, at₁, _⟩ := setup m (stage r)
-  obtain ⟨u, hu, au⟩ := run_stage hp r at₁ (.schedMove 1 :: stage r)
+  obtain ⟨u, hu, au⟩ := run_stage hp r at₁ (.schedMove (-1) :: stage r)
   obtain ⟨v, hv, av⟩ := run_stage hp r (pad au) []
   rw [List.append_nil] at hv
-  refine ⟨_, ht.trans (hu.trans ((schedMove_step u _ 1 _).trans hv)), rfl, ?_⟩
+  have hsm := schedMove_step (procs := Procs.ofNonneg [main, body m]) u (2 - 2 - r) (-1) (stage r) (inps := [])
+  rw [show (2 : Int) - 2 - r + (-1) = 2 - 2 - r - 1 by omega] at hsm
+  refine ⟨_, ht.trans (hu.trans (hsm.trans hv)), rfl, ?_⟩
   simpa only [output, seed, Nat.zero_add, Nat.one_mul] using av.1
 
 /-- Short variant. The inner `@@` sees a zero at address 3, so only the outer
     one applies the three-cell rule. -/
-theorem short : HaltsWith ">+<@+@@+--#<#>+++" 0 (3 ^ 52) := by
+theorem short : HaltsZero ">+<@+@@+--#<#>+++" (3 ^ 52) := by
   let s : Body := [.add 1, .dynCall 2]
-  let procs := [start ++ s, body 3]
+  let procs := Procs.ofNonneg [start ++ s, body 3]
   have hp : getProc? procs 1 = some (body 3) := rfl
   obtain ⟨t, ht, a, h3⟩ := setup 3 s
   obtain ⟨u, hu, au⟩ := double_call hp (prepare a) []
-  refine ⟨⟨u, 0, []⟩, ?_, rfl, au.1⟩
+  refine ⟨⟨u, 0, [], []⟩, ?_, rfl, au.1⟩
   apply Steps.trans ht
   apply Steps.trans (add_step t 1 1 _)
   let t' := t.add 1 1
-  apply Steps.trans (dynCall_skip_zero t' 1 2 _ (by change t' 3 = 0; simp [t', h3]))
-  apply Steps.trans (schedMove_step t' 3 2 _)
-  apply Steps.trans (schedMove_step t' 1 1 _)
+  have ht1 : t 1 = 3 := a.2.1
+  have ht'1 : 0 ≤ t' 1 := by simp [t', ht1]
+  apply Steps.trans (dynCall_skip_zero t' 1 2 _ ht'1 (by change t' 3 = 0; simp [t', h3]))
+  apply Steps.trans (schedMove_step t' 3 (-2) _)
+  apply Steps.trans (schedMove_step t' 1 (-1) _)
   apply Steps.trans (add_step t' 0 1 _)
   exact hu
 
@@ -227,22 +231,25 @@ def source (m r : Nat) : String :=
 
 private theorem split (m r : Nat) :
     splitBodies (mainSymbols r ++ [.plus, .minus] ++ bodySymbols m) =
-      [mainSymbols r, bodySymbols m] := by
-  have pluses : splitBodies (List.replicate m .plus) = [List.replicate m .plus] := by
+      ([mainSymbols r, bodySymbols m], []) := by
+  have pluses : splitParts (List.replicate m .plus) = (List.replicate m .plus, []) := by
     induction m with
     | zero => rfl
     | succ k ih =>
       cases k with
       | zero => rfl
       | succ k =>
-        simp only [List.replicate_succ, splitBodies] at ih ⊢
+        simp only [List.replicate_succ, splitParts] at ih ⊢
         rw [ih]
-  have tail : splitBodies (liftSymbols r ++ (.plus :: .minus :: bodySymbols m)) =
-      [liftSymbols r, bodySymbols m] := by
+  have bsplit : splitParts (bodySymbols m) = (bodySymbols m, []) := by
+    simp [bodySymbols, splitParts, pluses]
+  have tail : splitParts (liftSymbols r ++ (.plus :: .minus :: bodySymbols m)) =
+      (liftSymbols r, [(true, bodySymbols m)]) := by
     induction r with
-    | zero => simp [liftSymbols, bodySymbols, splitBodies, pluses]
-    | succ r ih => simp [liftSymbols, splitBodies, ih]
-  simp [mainSymbols, splitBodies, tail]
+    | zero => simp [liftSymbols, splitParts, bsplit]
+    | succ r ih => simp [liftSymbols, splitParts, ih]
+  unfold splitBodies
+  simp [mainSymbols, splitParts, tail]
 
 private theorem parseMain (r : Nat) : parseBody (mainSymbols r) = start ++ stage r := by
   have aux : ∀ k, parseBody (liftSymbols k) = lifts k := by
@@ -262,9 +269,9 @@ private theorem parseMult (m : Nat) : parseBody (bodySymbols m) = body m := by
     induction m with
     | zero => rfl
     | succ m ih => simp [List.replicate_succ, ih]
-  unfold body
+  unfold body bodySymbols
   rw [← aux]
-  rfl
+  cases m <;> rfl
 
 theorem length (m r : Nat) : progLen (source m r) = 16 + m + 3 * r := by
   have aux : (liftSymbols r).length = 3 * r := by
@@ -274,18 +281,15 @@ theorem length (m r : Nat) : progLen (source m r) = 16 + m + 3 * r := by
   simp [progLen, source, filterSymbols_renderSymbols, mainSymbols, bodySymbols, aux]
   omega
 
-theorem halts (m r : Nat) : HaltsWith (source m r) 0 (output m r : Int) := by
-  unfold HaltsWith decode source decodeSymbols
+theorem halts (m r : Nat) : HaltsZero (source m r) (output m r : Int) := by
+  unfold HaltsZero HaltsWithStream decode source decodeSymbols
   rw [filterSymbols_renderSymbols, split]
   simp only [List.map_cons, List.map_nil, parseMain, parseMult]
   exact run m r
 
 /-- Two more exponentiations for each three extra source symbols. -/
-theorem exact_witness (m r : Nat) : ExactWitness (16 + m + 3 * r) (output m r : Int) := by
-  refine ⟨source m r, ?_, length m r, halts m r⟩
-  unfold isIPromo decode source
-  rw [filterSymbols_renderSymbols]
-  rfl
+theorem exact_witness (m r : Nat) : ExactWitness (16 + m + 3 * r) (output m r : Int) :=
+  ⟨source m r, length m r, halts m r⟩
 
 theorem tower_ge {m : Nat} (hm : 2 ≤ m) (r x : Nat) : x ≤ tower m r x := by
   induction r generalizing x with

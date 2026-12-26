@@ -1,6 +1,6 @@
 namespace Promo
 
-/-- The six retained symbols of Promo v1 (`+`, `-`, `<`, `>`, `#`, `@`). -/
+/-- The six retained symbols of Promo v2 (`+`, `-`, `<`, `>`, `#`, `@`). -/
 inductive Symbol where
   | plus
   | minus
@@ -51,32 +51,56 @@ theorem filterSymbols_renderSymbols (syms : List Symbol) :
   | cons s rest ih =>
     simp [ih]
 
-/-- Decoded Promo v1 instructions, including runtime scheduled left moves. -/
+/-- Decoded Promo v2 instructions, including `><` (`input`) and runtime scheduled return moves. -/
 inductive Instr where
   | add (delta : Int)
   | move (delta : Int)
+  | input
   | staticCall (target : Nat)
   | dynCall (offset : Nat)
-  | schedMove (offset : Nat)
+  | schedMove (delta : Int)
   deriving DecidableEq, Repr, BEq
 
 abbrev Body := List Instr
 
-/-- A decoded Promo v1 program. -/
-structure Program where
-  xMode : Bool
-  procs : List Body
+/-- Integer-indexed procedure table for Promo v2.
+    `nonneg[n]` is procedure `n` (`n ≥ 0`), and `neg[n]` is procedure `-(n + 1)` (`-1, -2, …`). -/
+structure Procs where
+  nonneg : List Body
+  neg : List Body := []
   deriving DecidableEq, Repr
 
-/-- Split a symbol list at every `+-` separator, left to right.
-    The empty word produces `[[]]`; `+-+-` produces `[[], [], []]`. -/
-def splitBodies : List Symbol → List (List Symbol)
-  | [] => [[]]
-  | .plus :: .minus :: rest => [] :: splitBodies rest
+/-- Construct a procedure table with only nonnegative procedures (`0, 1, 2, …`). -/
+def Procs.ofNonneg (nonneg : List Body) : Procs :=
+  { nonneg := nonneg, neg := [] }
+
+/-- A decoded Promo v2 program (every finite word over `+-<>#@` has a single unified mode). -/
+structure Program where
+  procs : Procs
+  deriving DecidableEq, Repr
+
+/-- Split a symbol list greedily left to right at every `+-` (positive slot) and
+    `-+` (negative slot) separator.
+    Returns `(proc0Symbols, taggedRest)` where `true` marks `+-` and `false` marks `-+`. -/
+def splitParts : List Symbol → List Symbol × List (Bool × List Symbol)
+  | [] => ([], [])
+  | .plus :: .minus :: rest =>
+    let (hd, tl) := splitParts rest
+    ([], (true, hd) :: tl)
+  | .minus :: .plus :: rest =>
+    let (hd, tl) := splitParts rest
+    ([], (false, hd) :: tl)
   | s :: rest =>
-    match splitBodies rest with
-    | [] => [[s]]
-    | b :: bs => (s :: b) :: bs
+    let (hd, tl) := splitParts rest
+    (s :: hd, tl)
+
+/-- Partition split chunks into nonnegative (`0, 1, 2, …`) and negative (`-1, -2, …`) raw bodies.
+    `+-` takes the rightmost slot whose left neighbor is used (`max + 1`),
+    and `-+` takes the leftmost slot whose right neighbor is used (`min - 1`). -/
+def splitBodies (syms : List Symbol) : List (List Symbol) × List (List Symbol) :=
+  let (hd, tl) := splitParts syms
+  (hd :: tl.filterMap (fun (isPos, b) => if isPos then some b else none),
+   tl.filterMap (fun (isPos, b) => if !isPos then some b else none))
 
 /-- Scanner state for single-pass structural parsing of a procedure body. -/
 inductive ParseMode where
@@ -84,11 +108,14 @@ inductive ParseMode where
   | inHash (acc : Nat)
   | inAt (acc : Nat)
 
-/-- Structurally recursive scanner for a single procedure body. -/
+/-- Structurally recursive scanner for a single procedure body.
+    Recognizes `><` greedily as `.input`; all other single `+`, `-`, `<`, `>` are
+    arithmetic/movement instructions; `#`/`@` runs decode static and dynamic calls. -/
 def parseBodyGo : ParseMode → List Symbol → Body
   | .normal, [] => []
   | .inHash acc, [] => [.staticCall acc]
   | .inAt acc, [] => [.dynCall acc]
+  | .normal, .right :: .left :: rest => .input :: parseBodyGo .normal rest
   | .normal, .plus :: rest => .add 1 :: parseBodyGo .normal rest
   | .normal, .minus :: rest => .add (-1) :: parseBodyGo .normal rest
   | .normal, .right :: rest => .move 1 :: parseBodyGo .normal rest
@@ -97,11 +124,13 @@ def parseBodyGo : ParseMode → List Symbol → Body
   | .normal, .atSign :: rest => parseBodyGo (.inAt 1) rest
   | .inHash acc, .hash :: rest => parseBodyGo (.inHash (2 * acc + 1)) rest
   | .inHash acc, .atSign :: rest => parseBodyGo (.inHash (2 * acc)) rest
+  | .inHash acc, .right :: .left :: rest => .staticCall acc :: .input :: parseBodyGo .normal rest
   | .inHash acc, .plus :: rest => .staticCall acc :: .add 1 :: parseBodyGo .normal rest
   | .inHash acc, .minus :: rest => .staticCall acc :: .add (-1) :: parseBodyGo .normal rest
   | .inHash acc, .right :: rest => .staticCall acc :: .move 1 :: parseBodyGo .normal rest
   | .inHash acc, .left :: rest => .staticCall acc :: .move (-1) :: parseBodyGo .normal rest
   | .inAt acc, .atSign :: rest => parseBodyGo (.inAt (acc + 1)) rest
+  | .inAt acc, .right :: .left :: rest => .dynCall acc :: .input :: parseBodyGo .normal rest
   | .inAt acc, .plus :: rest => .dynCall acc :: .add 1 :: parseBodyGo .normal rest
   | .inAt acc, .minus :: rest => .dynCall acc :: .add (-1) :: parseBodyGo .normal rest
   | .inAt acc, .right :: rest => .dynCall acc :: .move 1 :: parseBodyGo .normal rest
@@ -117,31 +146,31 @@ def parseBody (syms : List Symbol) : Body :=
     parseBody (.plus :: rest) = .add 1 :: parseBody rest := rfl
 @[simp] theorem parseBody_minus (rest : List Symbol) :
     parseBody (.minus :: rest) = .add (-1) :: parseBody rest := rfl
-@[simp] theorem parseBody_right (rest : List Symbol) :
-    parseBody (.right :: rest) = .move 1 :: parseBody rest := rfl
+@[simp] theorem parseBody_input (rest : List Symbol) :
+    parseBody (.right :: .left :: rest) = .input :: parseBody rest := rfl
 @[simp] theorem parseBody_left (rest : List Symbol) :
     parseBody (.left :: rest) = .move (-1) :: parseBody rest := rfl
 
-/-- Mode selection: `xPromo` iff the first two retained symbols are `><`. -/
-def isXMode : List Symbol → Bool
-  | .right :: .left :: _ => true
-  | _ => false
+theorem parseBody_right_of_ne_left (rest : List Symbol) (h : ∀ r, rest ≠ .left :: r) :
+    parseBody (.right :: rest) = .move 1 :: parseBody rest := by
+  cases rest with
+  | nil => rfl
+  | cons s r =>
+    cases s with
+    | left => exact absurd rfl (h r)
+    | plus | minus | right | hash | atSign => rfl
 
-/-- Decode a retained symbol list into a Promo v1 program. -/
+/-- Decode a retained symbol list into a Promo v2 program. -/
 def decodeSymbols (syms : List Symbol) : Program :=
-  { xMode := isXMode syms
-    procs := (splitBodies syms).map parseBody }
+  let (nonneg, neg) := splitBodies syms
+  { procs := { nonneg := nonneg.map parseBody, neg := neg.map parseBody } }
 
-/-- Decode an arbitrary source string into a Promo v1 program. -/
+/-- Decode an arbitrary source string into a Promo v2 program. -/
 def decode (src : String) : Program :=
   decodeSymbols (filterSymbols src)
 
 /-- Program length: number of retained symbols in the source. -/
 def progLen (src : String) : Nat :=
   (filterSymbols src).length
-
-/-- Predicate for input-free (iPromo) mode. -/
-def isIPromo (src : String) : Bool :=
-  !(decode src).xMode
 
 end Promo
